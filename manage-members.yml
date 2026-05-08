@@ -1,0 +1,123 @@
+name: 👥 Manage Repository Members
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_name:
+        description: "Target repository name (no org prefix)"
+        required: true
+        type: string
+      action:
+        description: "Action to perform"
+        required: true
+        type: choice
+        options:
+          - add-collaborator
+          - remove-collaborator
+          - add-team
+          - remove-team
+      username_or_team:
+        description: "GitHub username OR team slug depending on action"
+        required: true
+        type: string
+      permission:
+        description: "Permission level (for add actions only)"
+        required: false
+        default: "push"
+        type: choice
+        options:
+          - pull
+          - push
+          - maintain
+          - admin
+
+jobs:
+  manage-member:
+    name: ${{ github.event.inputs.action }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify repo exists
+        env:
+          GH_TOKEN: ${{ secrets.REPO_MANAGER_PAT }}
+          ORG: ${{ github.repository_owner }}
+        run: |
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/$ORG/${{ github.event.inputs.repo_name }})
+          if [[ "$HTTP" != "200" ]]; then
+            echo "❌ Repo '${{ github.event.inputs.repo_name }}' not found (HTTP $HTTP)."
+            exit 1
+          fi
+
+      - name: Add collaborator (user)
+        if: ${{ github.event.inputs.action == 'add-collaborator' }}
+        env:
+          GH_TOKEN: ${{ secrets.REPO_MANAGER_PAT }}
+          ORG: ${{ github.repository_owner }}
+        run: |
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/$ORG/${{ github.event.inputs.repo_name }}/collaborators/${{ github.event.inputs.username_or_team }} \
+            -d "{\"permission\": \"${{ github.event.inputs.permission }}\"}")
+          echo "Add collaborator HTTP: $HTTP"
+          [[ "$HTTP" =~ ^(201|204)$ ]] && echo "✅ Collaborator added." || (echo "❌ Failed HTTP $HTTP" && exit 1)
+
+      - name: Remove collaborator (user)
+        if: ${{ github.event.inputs.action == 'remove-collaborator' }}
+        env:
+          GH_TOKEN: ${{ secrets.REPO_MANAGER_PAT }}
+          ORG: ${{ github.repository_owner }}
+        run: |
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X DELETE \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/$ORG/${{ github.event.inputs.repo_name }}/collaborators/${{ github.event.inputs.username_or_team }})
+          [[ "$HTTP" == "204" ]] && echo "✅ Collaborator removed." || (echo "❌ Failed HTTP $HTTP" && exit 1)
+
+      - name: Add team to repo
+        if: ${{ github.event.inputs.action == 'add-team' }}
+        env:
+          GH_TOKEN: ${{ secrets.REPO_MANAGER_PAT }}
+          ORG: ${{ github.repository_owner }}
+        run: |
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/orgs/$ORG/teams/${{ github.event.inputs.username_or_team }}/repos/$ORG/${{ github.event.inputs.repo_name }} \
+            -d "{\"permission\": \"${{ github.event.inputs.permission }}\"}")
+          [[ "$HTTP" == "204" ]] && echo "✅ Team added." || (echo "❌ Failed HTTP $HTTP" && exit 1)
+
+      - name: Remove team from repo
+        if: ${{ github.event.inputs.action == 'remove-team' }}
+        env:
+          GH_TOKEN: ${{ secrets.REPO_MANAGER_PAT }}
+          ORG: ${{ github.repository_owner }}
+        run: |
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X DELETE \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/orgs/$ORG/teams/${{ github.event.inputs.username_or_team }}/repos/$ORG/${{ github.event.inputs.repo_name }})
+          [[ "$HTTP" == "204" ]] && echo "✅ Team removed." || (echo "❌ Failed HTTP $HTTP" && exit 1)
+
+      - name: Audit summary
+        if: always()
+        run: |
+          echo "## 👥 Member Management Audit" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Field | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+          echo "| **Repo** | \`${{ github.event.inputs.repo_name }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Action** | ${{ github.event.inputs.action }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Target** | \`${{ github.event.inputs.username_or_team }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Permission** | ${{ github.event.inputs.permission }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Performed by** | @${{ github.actor }} |" >> $GITHUB_STEP_SUMMARY

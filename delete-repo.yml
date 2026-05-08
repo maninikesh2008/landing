@@ -1,0 +1,93 @@
+name: 🗑️ Delete Repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_name:
+        description: "Repository name to delete (exact name, no org prefix)"
+        required: true
+        type: string
+      confirm:
+        description: "Type DELETE to confirm — this is irreversible"
+        required: true
+        type: string
+      reason:
+        description: "Reason for deletion (logged in audit summary)"
+        required: true
+        type: string
+
+jobs:
+  safety-check:
+    name: Safety Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify confirmation
+        run: |
+          if [[ "${{ github.event.inputs.confirm }}" != "DELETE" ]]; then
+            echo "❌ Confirmation failed. You must type exactly: DELETE"
+            exit 1
+          fi
+
+          # Block deletion of protected repos
+          PROTECTED=("assistant" "platform-infra" ".github")
+          for p in "${PROTECTED[@]}"; do
+            if [[ "${{ github.event.inputs.repo_name }}" == "$p" ]]; then
+              echo "❌ '$p' is a protected repository and cannot be deleted via this workflow."
+              exit 1
+            fi
+          done
+          echo "✅ Safety checks passed."
+
+  delete-repo:
+    name: Delete Repository
+    runs-on: ubuntu-latest
+    needs: safety-check
+    steps:
+      - name: Verify repo exists
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.REPO_MANAGER_PAT }}
+          ORG: ${{ github.repository_owner }}
+        run: |
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/$ORG/${{ github.event.inputs.repo_name }})
+
+          if [[ "$HTTP" == "404" ]]; then
+            echo "❌ Repository '${{ github.event.inputs.repo_name }}' not found in org."
+            exit 1
+          fi
+          echo "✅ Repository confirmed to exist."
+
+      - name: Delete repository
+        env:
+          GH_TOKEN: ${{ secrets.REPO_MANAGER_PAT }}
+          ORG: ${{ github.repository_owner }}
+        run: |
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X DELETE \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/$ORG/${{ github.event.inputs.repo_name }})
+
+          if [[ "$HTTP" == "204" ]]; then
+            echo "✅ Repository '${{ github.event.inputs.repo_name }}' deleted."
+          else
+            echo "❌ Deletion failed. HTTP $HTTP"
+            exit 1
+          fi
+
+      - name: Audit summary
+        if: always()
+        run: |
+          echo "## 🗑️ Repository Deletion Audit" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Field | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+          echo "| **Repository** | \`${{ github.event.inputs.repo_name }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Reason** | ${{ github.event.inputs.reason }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Deleted by** | @${{ github.actor }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Timestamp** | $(date -u '+%Y-%m-%d %H:%M:%S UTC') |" >> $GITHUB_STEP_SUMMARY
